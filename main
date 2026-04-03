@@ -1,0 +1,133 @@
+  ai-health-coach/
+  ├── components/
+  │   ├── Layout.js
+  │   ├── Auth.js
+  │   ├── Onboarding.js
+  │   ├── Chat.js
+  │   ├── Checkin.js
+  │   └── Dashboard.js
+  ├── pages/
+  │   ├── index.js
+  │   ├── auth.js
+  │   ├── onboarding.js
+  │   ├── chat.js
+  │   ├── dashboard.js
+  │   └── checkin.js
+  ├── styles/
+  │   └── globals.css
+  ├── lib/
+  │   ├── supabase.js
+  │   ├── openai.js
+  │   └── utils.js
+  ├── hooks/
+  │   ├── useAuth.js
+  │   └── useProfile.js
+  ├── types/
+  │   ├── user.ts
+  │   └── profile.ts
+  ├── package.json
+  ├── next.config.js
+  ├── tailwind.config.js
+  └── README.md
+
+  Code Samples
+
+  // components/Chat.js
+  import { useState, useEffect } from 'react';
+  import { supabase } from '../lib/supabase';
+  import { getOpenAIResponse } from '../lib/openai';
+  import { useProfile } from '../hooks/useProfile';
+
+  const Chat = () => {
+    const { profile } = useProfile();
+    const [messages, setMessages] = useState([]);
+    const [newMessage, setNewMessage] = useState('');
+
+    useEffect(() => {
+      const fetchMessages = async () => {
+        const { data, error } = await supabase
+          .from('messages')
+          .select('*')
+          .order('created_at', { ascending: true });
+        if (!error) setMessages(data);
+      };
+      fetchMessages();
+    }, []);
+
+    const sendMessage = async () => {
+      if (newMessage.trim()) {
+        const { error } = await supabase.from('messages').insert({
+          user_id: profile.id,
+          role: 'user',
+          content: newMessage,
+        });
+        if (!error) {
+          setMessages([...messages, { user_id: profile.id, role: 'user', content: newMessage }]);
+          setNewMessage('');
+          const aiResponse = await getOpenAIResponse(newMessage, profile, messages);
+          await supabase.from('messages').insert({
+            user_id: profile.id,
+            role: 'ai',
+            content: aiResponse,
+          });
+          setMessages([...messages, { user_id: profile.id, role: 'ai', content: aiResponse }]);
+        }
+      }
+    };
+
+    return (
+      <div>
+        <div>
+          {messages.map((message, index) => (
+            <div key={index} className={`message ${message.role}`}>
+              <p>{message.content}</p>
+            </div>
+          ))}
+        </div>
+        <input
+          type="text"
+          value={newMessage}
+          onChange={(e) => setNewMessage(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && sendMessage()}
+        />
+        <button onClick={sendMessage}>Send</button>
+      </div>
+    );
+  };
+
+  export default Chat;
+
+  // lib/openai.js
+  import { Configuration, OpenAIApi } from 'openai';
+
+  const configuration = new Configuration({
+    apiKey: process.env.OPENAI_API_KEY,
+  });
+  const openai = new OpenAIApi(configuration);
+
+  export const getOpenAIResponse = async (prompt, profile, messages) => {
+    const response = await openai.createCompletion({
+      model: 'text-davinci-003',
+      prompt: `You are a personal fitness and nutrition coach. Give short, actionable, and motivating advice. Avoid medical
+  advice.
+
+      User profile:
+      Age: ${profile.age}
+      Height: ${profile.height}
+      Weight: ${profile.weight}
+      Goal: ${profile.goal}
+      Activity level: ${profile.activity_level}
+
+      Previous messages:
+      ${messages.map((message) => `[${message.role}] ${message.content}`).join('\n')}
+
+      User: ${prompt}
+      Coach:`,
+      max_tokens: 200,
+      n: 1,
+      stop: null,
+      temperature: 0.7,
+    });
+
+    return response.data.choices[0].text.trim();
+  };
